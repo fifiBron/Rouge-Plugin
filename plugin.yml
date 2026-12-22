@@ -1,0 +1,13 @@
+name: Rouge SMP plugin
+version: '1.2'
+main: me.hardhearts.HardHearts
+api-version: '1.21.11'
+commands:
+  random:
+    description: Randomize or reset skins and nicks
+    usage: /random <skin|nick|player> [reset] [player|all]
+    permission: hardhearts.random
+permissions:
+  hardhearts.random:
+    description: Use /random
+    default: op
