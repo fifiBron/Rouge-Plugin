@@ -1,13 +1,15 @@
 name: Rouge SMP plugin
-version: '1.2'
+version: '1.3'
 main: me.hardhearts.HardHearts
 api-version: '1.21.11'
 commands:
-  random:
-    description: Randomize or reset skins and nicks
-    usage: /random <skin|nick|player> [reset] [player|all]
-    permission: hardhearts.random
+  smp:
+    description: Skins, nicks and the fireball rod
+    usage: /smp <skin|nick|player|fireball> ...
 permissions:
-  hardhearts.random:
-    description: Use /random
+  hardhearts.smp:
+    description: Use /smp skin, nick and player
+    default: op
+  hardhearts.fireball:
+    description: Use /smp fireball
     default: op

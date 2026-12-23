@@ -12,8 +12,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
@@ -23,14 +27,23 @@ import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabExecutor;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Fireball;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.Damageable;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.util.Vector;
 
 public final class HardHearts extends JavaPlugin implements Listener, TabExecutor {
     private static final String THANKS = "Thank You for playing the Rouge SMP";
@@ -45,14 +58,22 @@ public final class HardHearts extends JavaPlugin implements Listener, TabExecuto
     private final Map<UUID, Disguise> disguises = new HashMap<>();
     // One lookup at a time keeps us under Mojang's rate limit
     private final ExecutorService lookups = Executors.newSingleThreadExecutor();
+    private volatile boolean hardcoreForEveryone = true;
+    private NamespacedKey levelKey;
 
     @Override
     public void onEnable() {
+        getConfig().addDefault("hardcore-hearts-for-everyone", true);
+        getConfig().addDefault("fireball-max-level", 124);
+        getConfig().options().copyDefaults(true);
+        saveConfig();
+        hardcoreForEveryone = getConfig().getBoolean("hardcore-hearts-for-everyone", true);
+        levelKey = new NamespacedKey(this, "fireball_level");
         died.addAll(getConfig().getStringList("died"));
         loadData();
 
         getServer().getPluginManager().registerEvents(this, this);
-        PluginCommand cmd = getCommand("random");
+        PluginCommand cmd = getCommand("smp");
         if (cmd != null) {
             cmd.setExecutor(this);
             cmd.setTabCompleter(this);
@@ -179,37 +200,67 @@ public final class HardHearts extends JavaPlugin implements Listener, TabExecuto
         return null;
     }
 
-    private void randomize(CommandSender who, Player p, boolean doSkin, boolean doNick) {
-        UUID id = p.getUniqueId();
+    // name == null means "pick a random Minecraft account"
+    private void change(CommandSender who, Player p, boolean doSkin, boolean doNick, String name) {
         Set<String> used = usedNames();
         lookups.submit(() -> {
             Account account = null;
             try {
-                account = randomAccount(used);
+                account = name == null ? randomAccount(used) : lookupAccount(name);
             } catch (Exception e) {
-                getLogger().warning("Random account lookup failed: " + e.getMessage());
+                getLogger().warning("Account lookup failed: " + e.getMessage());
             }
             Account found = account;
-            getServer().getScheduler().runTask(this, () -> {
-                if (!p.isOnline()) return;
-                Disguise d = disguises.computeIfAbsent(id, k -> new Disguise());
-                if (found != null) {
-                    if (doSkin) d.skin = found.skin();
-                    if (doNick) {
-                        d.nick = usedNames().contains(found.name().toLowerCase()) ? fallbackNick() : found.name();
-                    }
-                } else {
-                    msg(who, "Couldn't reach Mojang for " + p.getName() + ", used a fallback.");
-                    if (doSkin) {
-                        Skin donor = donorSkin(p);
-                        if (donor != null) d.skin = donor;
-                    }
-                    if (doNick) d.nick = fallbackNick();
-                }
-                saveData();
-                apply(p);
-            });
+            getServer().getScheduler().runTask(this, () -> finishChange(who, p, doSkin, doNick, name, found));
         });
+    }
+
+    private void finishChange(CommandSender who, Player p, boolean doSkin, boolean doNick,
+                              String requested, Account found) {
+        if (!p.isOnline()) return;
+        Disguise d = disguises.computeIfAbsent(p.getUniqueId(), k -> new Disguise());
+        if (found != null) {
+            if (doSkin) d.skin = found.skin();
+            if (doNick) {
+                if (!nickTaken(found.name(), p)) d.nick = found.name();
+                else if (requested == null) d.nick = fallbackNick();
+                else msg(who, found.name() + " is already taken by another player.");
+            }
+        } else if (requested != null) {
+            msg(who, "No Minecraft account called " + requested + " (or Mojang can't be reached).");
+        } else {
+            msg(who, "Couldn't reach Mojang for " + p.getName() + ", used a fallback.");
+            if (doSkin) {
+                Skin donor = donorSkin(p);
+                if (donor != null) d.skin = donor;
+            }
+            if (doNick) d.nick = fallbackNick();
+        }
+        if (d.skin == null && d.nick == null) disguises.remove(p.getUniqueId());
+        saveData();
+        apply(p);
+    }
+
+    private void setNick(CommandSender who, Player p, String nick) {
+        if (nickTaken(nick, p)) {
+            msg(who, nick + " is already taken by another player.");
+            return;
+        }
+        disguises.computeIfAbsent(p.getUniqueId(), k -> new Disguise()).nick = nick;
+        saveData();
+        apply(p);
+    }
+
+    private boolean nickTaken(String nick, Player except) {
+        for (Player o : Bukkit.getOnlinePlayers()) {
+            if (o.equals(except)) continue;
+            if (o.getName().equalsIgnoreCase(nick) || realName(o).equalsIgnoreCase(nick)) return true;
+        }
+        for (Map.Entry<UUID, Disguise> e : disguises.entrySet()) {
+            if (e.getKey().equals(except.getUniqueId())) continue;
+            if (e.getValue().nick != null && e.getValue().nick.equalsIgnoreCase(nick)) return true;
+        }
+        return false;
     }
 
     private void reset(Player p, boolean skin, boolean nick) {
@@ -222,8 +273,23 @@ public final class HardHearts extends JavaPlugin implements Listener, TabExecuto
         apply(p);
     }
 
-    // Picks a random real Minecraft account from Mojang (runs off the main thread).
-    // Mojang has no "list of accounts", so we try random short names, which are almost all taken.
+    // Looks up a real Minecraft account by name (blocking, run off the main thread)
+    private Account lookupAccount(String name) {
+        try {
+            PlayerProfile profile = Bukkit.createProfile(name);
+            if (!profile.complete(true) || profile.getName() == null) return null;
+            for (ProfileProperty prop : profile.getProperties()) {
+                if (prop.getName().equals("textures")) {
+                    return new Account(profile.getName(), new Skin(prop.getValue(), prop.getSignature()));
+                }
+            }
+        } catch (Exception e) {
+            getLogger().warning("Mojang lookup failed for " + name + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    // Mojang has no "list of accounts", so we try random short names, which are almost all taken
     private Account randomAccount(Set<String> usedNames) {
         String chars = "abcdefghijklmnopqrstuvwxyz0123456789";
         ThreadLocalRandom random = ThreadLocalRandom.current();
@@ -231,18 +297,8 @@ public final class HardHearts extends JavaPlugin implements Listener, TabExecuto
             StringBuilder guess = new StringBuilder();
             int length = random.nextBoolean() ? 3 : 4;
             for (int i = 0; i < length; i++) guess.append(chars.charAt(random.nextInt(chars.length())));
-            try {
-                PlayerProfile profile = Bukkit.createProfile(guess.toString());
-                if (!profile.complete(true) || profile.getName() == null) continue;
-                if (usedNames.contains(profile.getName().toLowerCase())) continue;
-                for (ProfileProperty prop : profile.getProperties()) {
-                    if (prop.getName().equals("textures")) {
-                        return new Account(profile.getName(), new Skin(prop.getValue(), prop.getSignature()));
-                    }
-                }
-            } catch (Exception e) {
-                getLogger().warning("Mojang lookup failed for " + guess + ": " + e.getMessage());
-            }
+            Account account = lookupAccount(guess.toString());
+            if (account != null && !usedNames.contains(account.name().toLowerCase())) return account;
         }
         return null;
     }
@@ -274,27 +330,128 @@ public final class HardHearts extends JavaPlugin implements Listener, TabExecuto
 
     // ------------------------------------------------------------- command
 
+    private static final String USAGE =
+        "/smp <skin|nick|player> <random|reset|name> [player|all]  |  /smp fireball <level> [player]";
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        String type = args.length > 0 ? args[0].toLowerCase() : "";
-        boolean skin = type.equals("skin") || type.equals("player");
-        boolean nick = type.equals("nick") || type.equals("player");
-        if (!skin && !nick) {
-            msg(sender, "Usage: /random <skin|nick|player> [reset] [player|all]");
+        if (args.length == 0) {
+            msg(sender, "Usage: " + USAGE);
             return true;
         }
-        boolean reset = args.length >= 2 && args[1].equalsIgnoreCase("reset");
-        int targetIndex = reset ? 2 : 1;
-        String targetArg = args.length > targetIndex ? args[targetIndex] : null;
+        String sub = args[0].toLowerCase();
+        if (sub.equals("fireball")) return fireballCommand(sender, args);
 
-        List<Player> targets = resolveTargets(sender, targetArg);
+        boolean skin = sub.equals("skin") || sub.equals("player");
+        boolean nick = sub.equals("nick") || sub.equals("player");
+        if ((!skin && !nick) || args.length < 2) {
+            msg(sender, "Usage: " + USAGE);
+            return true;
+        }
+        if (!sender.hasPermission("hardhearts.smp")) {
+            msg(sender, "You don't have permission.");
+            return true;
+        }
+        String action = args[1];
+        List<Player> targets = resolveTargets(sender, args.length > 2 ? args[2] : null);
+        if (targets == null) return true;
+
+        if (action.equalsIgnoreCase("reset")) {
+            for (Player t : targets) reset(t, skin, nick);
+            msg(sender, "Reset " + sub + " for " + targets.size() + " player(s).");
+        } else if (action.equalsIgnoreCase("random")) {
+            for (Player t : targets) change(sender, t, skin, nick, null);
+            msg(sender, "Randomizing " + sub + " for " + targets.size() + " player(s)...");
+        } else {
+            if (!action.matches("\\w{1,16}")) {
+                msg(sender, "That isn't a valid Minecraft name.");
+                return true;
+            }
+            if (nick && targets.size() > 1) {
+                msg(sender, "You can't give several players the same nick. Use random instead.");
+                return true;
+            }
+            for (Player t : targets) {
+                if (skin) change(sender, t, true, nick, action);
+                else setNick(sender, t, action);
+            }
+            msg(sender, "Changing " + sub + " to " + action + "...");
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------ fireball rod
+
+    private boolean fireballCommand(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("hardhearts.fireball")) {
+            msg(sender, "You don't have permission.");
+            return true;
+        }
+        int max = getConfig().getInt("fireball-max-level", 124);
+        int level;
+        try {
+            level = Integer.parseInt(args.length > 1 ? args[1] : "");
+        } catch (NumberFormatException e) {
+            msg(sender, "Usage: /smp fireball <1-" + max + "> [player]");
+            return true;
+        }
+        if (level < 1 || level > max) {
+            msg(sender, "Level must be between 1 and " + max + ".");
+            return true;
+        }
+        List<Player> targets = resolveTargets(sender, args.length > 2 ? args[2] : null);
         if (targets == null) return true;
         for (Player t : targets) {
-            if (reset) reset(t, skin, nick);
-            else randomize(sender, t, skin, nick);
+            Map<Integer, ItemStack> leftover = t.getInventory().addItem(createRod(level));
+            for (ItemStack extra : leftover.values()) t.getWorld().dropItemNaturally(t.getLocation(), extra);
         }
-        msg(sender, (reset ? "Reset " : "Randomized ") + type + " for " + targets.size() + " player(s).");
+        msg(sender, "Gave a level " + level + " fireball rod to " + targets.size() + " player(s).");
         return true;
+    }
+
+    private ItemStack createRod(int level) {
+        ItemStack rod = new ItemStack(Material.FISHING_ROD);
+        ItemMeta meta = rod.getItemMeta();
+        meta.displayName(Component.text("Fireball Rod", NamedTextColor.GOLD)
+            .decoration(TextDecoration.ITALIC, false));
+        meta.lore(List.of(
+            Component.text("Level " + level, NamedTextColor.RED).decoration(TextDecoration.ITALIC, false),
+            Component.text("Right-click to launch. Breaks after one use.", NamedTextColor.GRAY)
+                .decoration(TextDecoration.ITALIC, false)));
+        if (meta instanceof Damageable damageable) {
+            damageable.setMaxDamage(4);
+            damageable.setDamage(0);
+        }
+        meta.setEnchantmentGlintOverride(true);
+        meta.getPersistentDataContainer().set(levelKey, PersistentDataType.INTEGER, level);
+        rod.setItemMeta(meta);
+        return rod;
+    }
+
+    private Integer fireballLevel(ItemStack item) {
+        if (item == null || item.getType() != Material.FISHING_ROD || !item.hasItemMeta()) return null;
+        return item.getItemMeta().getPersistentDataContainer().get(levelKey, PersistentDataType.INTEGER);
+    }
+
+    @EventHandler
+    public void onRodUse(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Integer level = fireballLevel(event.getItem());
+        EquipmentSlot hand = event.getHand();
+        if (level == null || hand == null) return;
+        event.setCancelled(true); // stops the normal fishing cast
+
+        Player player = event.getPlayer();
+        player.getInventory().setItem(hand, null); // the rod breaks
+        World world = player.getWorld();
+        world.playSound(player.getLocation(), Sound.ENTITY_ITEM_BREAK, SoundCategory.PLAYERS, 1f, 1f);
+        world.playSound(player.getLocation(), Sound.ENTITY_GHAST_SHOOT, SoundCategory.PLAYERS, 1f, 1f);
+
+        Vector direction = player.getEyeLocation().getDirection();
+        Fireball fireball = player.launchProjectile(Fireball.class, direction);
+        fireball.setDirection(direction);
+        fireball.setYield((float) level);
+        fireball.setIsIncendiary(true);
     }
 
     private List<Player> resolveTargets(CommandSender sender, String arg) {
@@ -316,15 +473,18 @@ public final class HardHearts extends JavaPlugin implements Listener, TabExecuto
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> options = new ArrayList<>();
+        String sub = args.length > 0 ? args[0].toLowerCase() : "";
         if (args.length == 1) {
-            options.addAll(List.of("skin", "nick", "player"));
-        } else if (args.length == 2 || (args.length == 3 && args[1].equalsIgnoreCase("reset"))) {
-            if (args.length == 2) options.add("reset");
+            options.addAll(List.of("skin", "nick", "player", "fireball"));
+        } else if (args.length == 2) {
+            if (sub.equals("fireball")) options.addAll(List.of("1", "5", "10", "50", "124"));
+            else options.addAll(List.of("random", "reset"));
+        } else if (args.length == 3) {
             options.add("all");
             for (Player p : Bukkit.getOnlinePlayers()) options.add(p.getName());
         }
         String prefix = args[args.length - 1].toLowerCase();
-        return options.stream().filter(s -> s.toLowerCase().startsWith(prefix)).toList();
+        return options.stream().filter(o -> o.toLowerCase().startsWith(prefix)).toList();
     }
 
     private void msg(CommandSender who, String text) {
@@ -402,7 +562,7 @@ public final class HardHearts extends JavaPlugin implements Listener, TabExecuto
 
         @Override
         public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-            if (name != null && died.contains(name)
+            if (name != null && (hardcoreForEveryone || died.contains(name))
                     && msg.getClass().getSimpleName().equals("ClientboundLoginPacket")) {
                 msg = makeHardcore(msg);
             }
