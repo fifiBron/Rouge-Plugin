@@ -1,1 +1,1 @@
-rootProject.name = "HardHearts"
+rootProject.name = "rougeplugin"

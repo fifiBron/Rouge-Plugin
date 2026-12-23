@@ -1,15 +1,18 @@
-name: Rouge SMP plugin
-version: '1.3'
-main: me.hardhearts.HardHearts
+name: rougeplugin
+version: '1.4'
+main: me.rougeplugin.RougePlugin
 api-version: '1.21.11'
 commands:
   smp:
-    description: Skins, nicks and the fireball rod
-    usage: /smp <skin|nick|player|fireball> ...
+    description: Skins, nicks, fireball rod and info
+    usage: /smp <skin|nick|player|fireball|info|testsound>
+  fireball:
+    description: Give a fireball rod
+    usage: /fireball <level 1-124> [player]
 permissions:
   hardhearts.smp:
     description: Use /smp skin, nick and player
     default: op
   hardhearts.fireball:
-    description: Use /smp fireball
+    description: Use /fireball
     default: op

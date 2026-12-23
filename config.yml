@@ -1,0 +1,6 @@
+# true = everyone gets hardcore hearts, false = only players who already died
+hardcore-hearts-for-everyone: true
+# true = dying bans the player (pardon them from the console to let them back in)
+ban-on-death: true
+# highest allowed fireball level
+fireball-max-level: 124

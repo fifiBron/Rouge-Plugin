@@ -12,4 +12,4 @@ dependencies {
 
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(21)) }
 
-tasks.jar { archiveFileName.set("Rouge SMP plugin.jar") }
+tasks.jar { archiveFileName.set("rougeplugin.jar") }
